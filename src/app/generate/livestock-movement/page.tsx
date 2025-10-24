@@ -2,21 +2,11 @@
 'use client'
 
 import { useState, useEffect } from 'react'
-import { useRouter } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
-import { generateLivestockMovementPDF } from '@/lib/pdf-generator'
-import { 
-  Sparkles, 
-  FileText, 
-  Download,
-  ArrowLeft,
-  CheckCircle2,
-  Loader2,
-  Calendar,
-  MapPin,
-  Truck,
-  Tag
-} from 'lucide-react'
+import { FileText, Plus, Trash2, Download, Loader2, AlertCircle } from 'lucide-react'
+import jsPDF from 'jspdf'
+import autoTable from 'jspdf-autotable'
 
 interface LivestockMovement {
   id: string
@@ -25,27 +15,54 @@ interface LivestockMovement {
   numberOfAnimals: string
   sourcePIC: string
   sourceProperty: string
+  sourceAddress: string
   destinationPIC: string
   destinationProperty: string
+  destinationAddress: string
   nlisDevices: string
-  transporterName: string
-  vehicleRegistration: string
-  movementReason: string
+  transportDetails: string
   animalCategory: string
+  movementReason: string
   healthDeclaration: string
-  consignor: string
-  consignee: string
+  consignorName: string
+  consigneeName: string
+}
+
+interface Farm {
+  id: string
+  name: string
+  location: string
 }
 
 export default function LivestockMovementPage() {
   const router = useRouter()
+  const searchParams = useSearchParams()
+  const docId = searchParams.get('docId')
+  
+  const [farm, setFarm] = useState<Farm | null>(null)
   const [loading, setLoading] = useState(true)
-  const [generating, setGenerating] = useState(false)
-  const [farmName, setFarmName] = useState('')
-  const [farmPIC, setFarmPIC] = useState('')
-  const [farmLocation, setFarmLocation] = useState('')
-  const [operatorName, setOperatorName] = useState('')
-  const [movements, setMovements] = useState<LivestockMovement[]>([])
+  const [loadingDocument, setLoadingDocument] = useState(false)
+  const [movements, setMovements] = useState<LivestockMovement[]>([
+    {
+      id: '1',
+      movementDate: new Date().toISOString().split('T')[0],
+      species: 'Cattle',
+      numberOfAnimals: '',
+      sourcePIC: '',
+      sourceProperty: '',
+      sourceAddress: '',
+      destinationPIC: '',
+      destinationProperty: '',
+      destinationAddress: '',
+      nlisDevices: '',
+      transportDetails: '',
+      animalCategory: '',
+      movementReason: '',
+      healthDeclaration: '',
+      consignorName: '',
+      consigneeName: '',
+    }
+  ])
 
   useEffect(() => {
     const loadData = async () => {
@@ -68,37 +85,12 @@ export default function LivestockMovementPage() {
           return
         }
 
-        setFarmName(profile.farms.name)
-        setFarmLocation(profile.farms.location || '')
-        setOperatorName(profile.full_name || '')
-        
-        // Extract PIC from metadata if available
-        const metadata = profile.farms.metadata as any
-        setFarmPIC(metadata?.pic || 'PIC-XXXXX')
+        setFarm(profile.farms)
 
-        // Mock data - in production, this would come from AI-analyzed documents
-        const mockMovements: LivestockMovement[] = [
-          {
-            id: '1',
-            movementDate: '2025-03-20',
-            species: 'Cattle',
-            numberOfAnimals: '25',
-            sourcePIC: metadata?.pic || 'PIC-SA-12345',
-            sourceProperty: profile.farms.name,
-            destinationPIC: 'PIC-VIC-67890',
-            destinationProperty: 'Smith Brothers Feedlot',
-            nlisDevices: 'NLIS Tags: 982-000-123-456-001 to 025',
-            transporterName: 'Outback Livestock Transport',
-            vehicleRegistration: 'SA-1234-AB',
-            movementReason: 'Sale to feedlot',
-            animalCategory: 'Steers (18-24 months)',
-            healthDeclaration: 'All animals are healthy and free from visible signs of disease. No recent contact with properties under quarantine. All animals vaccinated as per farm health plan.',
-            consignor: profile.full_name || 'Farm Manager',
-            consignee: 'John Smith (Smith Bros Feedlot)',
-          },
-        ]
-
-        setMovements(mockMovements)
+        // If docId provided, load document data
+        if (docId) {
+          await loadDocumentData(docId, profile.farms.id)
+        }
         
       } catch (error) {
         console.error('Error loading data:', error)
@@ -108,80 +100,228 @@ export default function LivestockMovementPage() {
     }
 
     loadData()
-  }, [router])
+  }, [router, docId])
 
-  const updateMovement = (id: string, field: string, value: string) => {
-    setMovements(prev => prev.map(mov => 
-      mov.id === id ? { ...mov, [field]: value } : mov
-    ))
+  const loadDocumentData = async (documentId: string, farmId: string) => {
+    setLoadingDocument(true)
+    try {
+      const { data: document, error } = await supabase
+        .from('documents')
+        .select('*')
+        .eq('id', documentId)
+        .eq('farm_id', farmId)
+        .single()
+
+      if (error) throw error
+
+      if (document?.extracted_data) {
+        console.log('Loaded document data:', document.extracted_data)
+        
+        const extractedData = document.extracted_data
+
+        // Pre-fill form with extracted data
+        setMovements([{
+          id: '1',
+          movementDate: extractedData.movementDate || extractedData.date || new Date().toISOString().split('T')[0],
+          species: extractedData.species || 'Cattle',
+          numberOfAnimals: extractedData.numberOfAnimals || extractedData.count || '',
+          sourcePIC: extractedData.sourcePIC || '',
+          sourceProperty: extractedData.sourceProperty || '',
+          sourceAddress: extractedData.sourceAddress || '',
+          destinationPIC: extractedData.destinationPIC || '',
+          destinationProperty: extractedData.destinationProperty || '',
+          destinationAddress: extractedData.destinationAddress || '',
+          nlisDevices: extractedData.nlisDevices || extractedData.nlis || '',
+          transportDetails: extractedData.transportDetails || '',
+          animalCategory: '', // Farmer needs to add
+          movementReason: '', // Farmer needs to add
+          healthDeclaration: '', // Farmer needs to add
+          consignorName: '', // Farmer needs to add
+          consigneeName: '', // Farmer needs to add
+        }])
+      }
+    } catch (error) {
+      console.error('Error loading document:', error)
+      alert('Failed to load document data. Starting with blank form.')
+    } finally {
+      setLoadingDocument(false)
+    }
   }
 
   const addMovement = () => {
     const newMovement: LivestockMovement = {
-      id: Math.random().toString(36).substring(7),
+      id: Date.now().toString(),
       movementDate: new Date().toISOString().split('T')[0],
       species: 'Cattle',
       numberOfAnimals: '',
-      sourcePIC: farmPIC,
-      sourceProperty: farmName,
+      sourcePIC: '',
+      sourceProperty: '',
+      sourceAddress: '',
       destinationPIC: '',
       destinationProperty: '',
+      destinationAddress: '',
       nlisDevices: '',
-      transporterName: '',
-      vehicleRegistration: '',
-      movementReason: '',
+      transportDetails: '',
       animalCategory: '',
+      movementReason: '',
       healthDeclaration: '',
-      consignor: operatorName,
-      consignee: '',
+      consignorName: '',
+      consigneeName: '',
     }
-    setMovements(prev => [...prev, newMovement])
+    setMovements([...movements, newMovement])
   }
 
   const removeMovement = (id: string) => {
-    setMovements(prev => prev.filter(mov => mov.id !== id))
+    if (movements.length > 1) {
+      setMovements(movements.filter(mov => mov.id !== id))
+    }
   }
 
-  const handleExportPDF = () => {
-    try {
-      setGenerating(true)
+  const updateMovement = (id: string, field: keyof LivestockMovement, value: string) => {
+    setMovements(movements.map(mov => 
+      mov.id === id ? { ...mov, [field]: value } : mov
+    ))
+  }
+
+  const generatePDF = () => {
+    const doc = new jsPDF()
+    
+    movements.forEach((movement, index) => {
+      if (index > 0) doc.addPage()
       
-      if (movements.length === 0) {
-        alert('Please add at least one livestock movement before exporting.')
-        setGenerating(false)
-        return
-      }
+      // Header
+      doc.setFillColor(59, 130, 246) // Blue
+      doc.rect(0, 0, 210, 40, 'F')
       
-      const hasEmptyFields = movements.some(mov => 
-        !mov.movementDate || !mov.species || !mov.numberOfAnimals || 
-        !mov.destinationPIC || !mov.destinationProperty || !mov.movementReason
+      doc.setTextColor(255, 255, 255)
+      doc.setFontSize(24)
+      doc.text('Livestock Movement Record', 105, 20, { align: 'center' })
+      
+      doc.setFontSize(12)
+      doc.text('NLIS Compliance Document', 105, 30, { align: 'center' })
+      
+      // Movement Number
+      doc.setTextColor(0, 0, 0)
+      doc.setFontSize(11)
+      doc.text(`Movement ${index + 1} of ${movements.length}`, 14, 50)
+      doc.text(`Date: ${movement.movementDate}`, 14, 56)
+      
+      // Source Section
+      doc.setFillColor(243, 244, 246)
+      doc.rect(14, 65, 182, 8, 'F')
+      doc.setFontSize(12)
+      doc.setFont(undefined, 'bold')
+      doc.text('SOURCE PROPERTY', 105, 70, { align: 'center' })
+      
+      doc.setFont(undefined, 'normal')
+      doc.setFontSize(10)
+      let yPos = 80
+      doc.text(`PIC: ${movement.sourcePIC}`, 14, yPos)
+      yPos += 6
+      doc.text(`Property Name: ${movement.sourceProperty}`, 14, yPos)
+      yPos += 6
+      doc.text(`Address: ${movement.sourceAddress}`, 14, yPos)
+      yPos += 6
+      doc.text(`Consignor: ${movement.consignorName}`, 14, yPos)
+      
+      // Destination Section
+      yPos += 10
+      doc.setFillColor(243, 244, 246)
+      doc.rect(14, yPos - 5, 182, 8, 'F')
+      doc.setFont(undefined, 'bold')
+      doc.setFontSize(12)
+      doc.text('DESTINATION PROPERTY', 105, yPos, { align: 'center' })
+      
+      doc.setFont(undefined, 'normal')
+      doc.setFontSize(10)
+      yPos += 10
+      doc.text(`PIC: ${movement.destinationPIC}`, 14, yPos)
+      yPos += 6
+      doc.text(`Property Name: ${movement.destinationProperty}`, 14, yPos)
+      yPos += 6
+      doc.text(`Address: ${movement.destinationAddress}`, 14, yPos)
+      yPos += 6
+      doc.text(`Consignee: ${movement.consigneeName}`, 14, yPos)
+      
+      // Livestock Details
+      yPos += 10
+      doc.setFillColor(243, 244, 246)
+      doc.rect(14, yPos - 5, 182, 8, 'F')
+      doc.setFont(undefined, 'bold')
+      doc.setFontSize(12)
+      doc.text('LIVESTOCK DETAILS', 105, yPos, { align: 'center' })
+      
+      doc.setFont(undefined, 'normal')
+      doc.setFontSize(10)
+      yPos += 10
+      doc.text(`Species: ${movement.species}`, 14, yPos)
+      doc.text(`Number of Animals: ${movement.numberOfAnimals}`, 120, yPos)
+      yPos += 6
+      doc.text(`Category: ${movement.animalCategory}`, 14, yPos)
+      doc.text(`Movement Reason: ${movement.movementReason}`, 120, yPos)
+      
+      // Identification
+      yPos += 10
+      doc.setFillColor(243, 244, 246)
+      doc.rect(14, yPos - 5, 182, 8, 'F')
+      doc.setFont(undefined, 'bold')
+      doc.setFontSize(12)
+      doc.text('IDENTIFICATION & TRANSPORT', 105, yPos, { align: 'center' })
+      
+      doc.setFont(undefined, 'normal')
+      doc.setFontSize(10)
+      yPos += 10
+      doc.text(`NLIS Devices/Tags: ${movement.nlisDevices}`, 14, yPos)
+      yPos += 6
+      doc.text(`Transport Details: ${movement.transportDetails}`, 14, yPos)
+      
+      // Health Declaration
+      yPos += 10
+      doc.setFillColor(243, 244, 246)
+      doc.rect(14, yPos - 5, 182, 8, 'F')
+      doc.setFont(undefined, 'bold')
+      doc.setFontSize(12)
+      doc.text('HEALTH DECLARATION', 105, yPos, { align: 'center' })
+      
+      doc.setFont(undefined, 'normal')
+      doc.setFontSize(10)
+      yPos += 10
+      const healthLines = doc.splitTextToSize(movement.healthDeclaration || 'No health issues declared', 180)
+      doc.text(healthLines, 14, yPos)
+      yPos += healthLines.length * 6 + 5
+      
+      // Signature Section
+      yPos += 10
+      doc.setFontSize(9)
+      doc.text('Consignor Signature: _________________________', 14, yPos)
+      doc.text('Date: ______________', 120, yPos)
+      yPos += 10
+      doc.text('Consignee Signature: _________________________', 14, yPos)
+      doc.text('Date: ______________', 120, yPos)
+      
+      // Compliance Statement
+      yPos += 15
+      doc.setFontSize(8)
+      doc.setTextColor(100, 100, 100)
+      doc.text(
+        'This movement record complies with NLIS requirements and livestock movement regulations.',
+        105,
+        yPos,
+        { align: 'center' }
       )
       
-      if (hasEmptyFields) {
-        const confirmExport = confirm(
-          'Some required fields are empty. The PDF may be incomplete. Continue anyway?'
-        )
-        if (!confirmExport) {
-          setGenerating(false)
-          return
-        }
-      }
-      
-      generateLivestockMovementPDF(farmName, movements, {
-        pic: farmPIC,
-        location: farmLocation,
-        operatorName: operatorName
-      })
-      
-      setTimeout(() => {
-        setGenerating(false)
-      }, 1000)
-      
-    } catch (error) {
-      console.error('Error generating PDF:', error)
-      alert('Failed to generate PDF. Please try again.')
-      setGenerating(false)
-    }
+      // Footer
+      doc.text(
+        `Page ${index + 1} of ${movements.length} • Generated by Farm Compliance Platform`,
+        105,
+        285,
+        { align: 'center' }
+      )
+    })
+    
+    // Download
+    const filename = `Livestock-Movement-${farm?.name.replace(/\s/g, '-')}-${new Date().toISOString().split('T')[0]}.pdf`
+    doc.save(filename)
   }
 
   if (loading) {
@@ -195,123 +335,86 @@ export default function LivestockMovementPage() {
   return (
     <div className="min-h-screen bg-gray-50">
       {/* Header */}
-      <div className="bg-white border-b border-gray-200">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+      <div className="bg-gradient-to-r from-blue-600 to-blue-700 text-white">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-4">
-              <button
-                onClick={() => router.push('/documents')}
-                className="text-gray-600 hover:text-gray-900"
-              >
-                <ArrowLeft className="w-6 h-6" />
-              </button>
-              <div>
-                <h1 className="text-3xl font-bold text-gray-900">
-                  Generate Livestock Movement Record
-                </h1>
-                <p className="text-gray-600 mt-1">
-                  NLIS compliance document for {farmName}
-                </p>
-              </div>
+            <div>
+              <h1 className="text-3xl font-bold">Livestock Movement Record</h1>
+              <p className="text-blue-100 mt-2">NLIS-compliant movement documentation</p>
             </div>
-            <div className="flex items-center gap-3">
-              <button
-                onClick={handleExportPDF}
-                disabled={generating}
-                className="flex items-center gap-2 px-6 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors disabled:opacity-50"
-              >
-                {generating ? (
-                  <>
-                    <Loader2 className="w-5 h-5 animate-spin" />
-                    Generating...
-                  </>
-                ) : (
-                  <>
-                    <Download className="w-5 h-5" />
-                    Export as PDF
-                  </>
-                )}
-              </button>
-            </div>
+            <FileText className="w-12 h-12 text-blue-200" />
           </div>
         </div>
       </div>
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        {/* AI Intelligence Banner */}
-        <div className="bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 rounded-lg p-6 mb-8">
-          <div className="flex items-start gap-4">
-            <Sparkles className="w-6 h-6 text-blue-600 flex-shrink-0 mt-1" />
-            <div>
-              <h3 className="font-semibold text-gray-900 mb-2">
-                AI Pre-Filled Your Movement Records
-              </h3>
-              <p className="text-sm text-gray-700 mb-3">
-                We've analyzed your uploaded documents and automatically filled in movement details,
-                animal numbers, and property PICs. Just review the information, add health declarations,
-                and export as a compliant NLIS PDF.
-              </p>
-              <div className="flex items-center gap-2 text-sm text-blue-700">
-                <CheckCircle2 className="w-4 h-4" />
-                <span>Saves you 20+ minutes per movement record</span>
+        {/* Loading Document Banner */}
+        {loadingDocument && (
+          <div className="mb-6 bg-blue-50 border border-blue-200 rounded-lg p-4">
+            <div className="flex items-center gap-3">
+              <Loader2 className="w-5 h-5 text-blue-600 animate-spin" />
+              <span className="text-blue-900">Loading document data...</span>
+            </div>
+          </div>
+        )}
+
+        {/* Document Loaded Banner */}
+        {docId && !loadingDocument && (
+          <div className="mb-6 bg-green-50 border border-green-200 rounded-lg p-4">
+            <div className="flex items-start gap-3">
+              <AlertCircle className="w-5 h-5 text-green-600 flex-shrink-0 mt-0.5" />
+              <div>
+                <p className="text-green-900 font-medium">✓ Document data loaded</p>
+                <p className="text-green-700 text-sm mt-1">
+                  Fields have been pre-filled from your uploaded document. Please review and add any missing information.
+                </p>
               </div>
             </div>
           </div>
-        </div>
+        )}
 
-        {/* Movement Records */}
-        <div className="bg-white rounded-lg shadow mb-6">
-          <div className="px-6 py-4 border-b border-gray-200 flex items-center justify-between">
-            <h2 className="text-xl font-bold text-gray-900">Movement Records</h2>
-            <button
-              onClick={addMovement}
-              className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors text-sm"
-            >
-              + Add Movement
-            </button>
-          </div>
-
-          <div className="divide-y divide-gray-200">
-            {movements.map((movement, index) => (
-              <div key={movement.id} className="p-6">
-                <div className="flex items-start justify-between mb-4">
-                  <h3 className="text-lg font-semibold text-gray-900">
-                    Movement #{index + 1}
-                  </h3>
+        {/* Livestock Movements */}
+        <div className="space-y-6">
+          {movements.map((movement, index) => (
+            <div key={movement.id} className="bg-white rounded-lg shadow-sm p-6">
+              <div className="flex items-center justify-between mb-6">
+                <h3 className="text-lg font-bold text-gray-900">
+                  Movement #{index + 1}
+                </h3>
+                {movements.length > 1 && (
                   <button
                     onClick={() => removeMovement(movement.id)}
-                    className="text-red-600 hover:text-red-800 text-sm"
+                    className="text-red-600 hover:text-red-700 flex items-center gap-2"
                   >
+                    <Trash2 className="w-4 h-4" />
                     Remove
                   </button>
-                </div>
+                )}
+              </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                  {/* Movement Date */}
+              {/* Movement Date and Basic Info */}
+              <div className="mb-6">
+                <h4 className="font-semibold text-gray-900 mb-3">Movement Details</h4>
+                <div className="grid grid-cols-3 gap-4">
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
+                    <label className="block text-sm font-medium text-gray-700 mb-1">
                       Movement Date *
                     </label>
-                    <div className="relative">
-                      <Calendar className="absolute left-3 top-3 w-5 h-5 text-gray-400" />
-                      <input
-                        type="date"
-                        value={movement.movementDate}
-                        onChange={(e) => updateMovement(movement.id, 'movementDate', e.target.value)}
-                        className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                      />
-                    </div>
+                    <input
+                      type="date"
+                      value={movement.movementDate}
+                      onChange={(e) => updateMovement(movement.id, 'movementDate', e.target.value)}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                    />
                   </div>
-
-                  {/* Species */}
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
+                    <label className="block text-sm font-medium text-gray-700 mb-1">
                       Species *
                     </label>
                     <select
                       value={movement.species}
                       onChange={(e) => updateMovement(movement.id, 'species', e.target.value)}
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
                     >
                       <option value="Cattle">Cattle</option>
                       <option value="Sheep">Sheep</option>
@@ -319,243 +422,227 @@ export default function LivestockMovementPage() {
                       <option value="Pigs">Pigs</option>
                     </select>
                   </div>
-
-                  {/* Number of Animals */}
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
+                    <label className="block text-sm font-medium text-gray-700 mb-1">
                       Number of Animals *
                     </label>
                     <input
-                      type="number"
+                      type="text"
                       value={movement.numberOfAnimals}
                       onChange={(e) => updateMovement(movement.id, 'numberOfAnimals', e.target.value)}
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                      placeholder="25"
+                      placeholder="e.g. 25"
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
                     />
                   </div>
+                </div>
+              </div>
 
-                  {/* Animal Category */}
+              {/* Source Property */}
+              <div className="mb-6 p-4 bg-blue-50 rounded-lg">
+                <h4 className="font-semibold text-gray-900 mb-3">Source Property</h4>
+                <div className="grid grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
-                      Animal Category
-                    </label>
-                    <input
-                      type="text"
-                      value={movement.animalCategory}
-                      onChange={(e) => updateMovement(movement.id, 'animalCategory', e.target.value)}
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                      placeholder="e.g., Steers (18-24 months)"
-                    />
-                  </div>
-
-                  {/* Movement Reason */}
-                  <div className="md:col-span-2">
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
-                      Reason for Movement *
-                    </label>
-                    <select
-                      value={movement.movementReason}
-                      onChange={(e) => updateMovement(movement.id, 'movementReason', e.target.value)}
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                    >
-                      <option value="">Select reason...</option>
-                      <option value="Sale">Sale</option>
-                      <option value="Agistment">Agistment</option>
-                      <option value="Slaughter">Direct to slaughter</option>
-                      <option value="Exhibition">Exhibition/Show</option>
-                      <option value="Breeding">Breeding purposes</option>
-                      <option value="Pasture rotation">Pasture rotation</option>
-                      <option value="Other">Other</option>
-                    </select>
-                  </div>
-
-                  {/* Section Divider */}
-                  <div className="md:col-span-2 border-t border-gray-200 pt-6 mt-2">
-                    <h4 className="text-md font-semibold text-gray-900 mb-4">Source Property (From)</h4>
-                  </div>
-
-                  {/* Source Property */}
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
-                      Property Name
-                    </label>
-                    <input
-                      type="text"
-                      value={movement.sourceProperty}
-                      onChange={(e) => updateMovement(movement.id, 'sourceProperty', e.target.value)}
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                      placeholder="Your farm name"
-                    />
-                  </div>
-
-                  {/* Source PIC */}
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
-                      PIC (Property Identification Code) *
+                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                      Source PIC *
                     </label>
                     <input
                       type="text"
                       value={movement.sourcePIC}
                       onChange={(e) => updateMovement(movement.id, 'sourcePIC', e.target.value)}
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                      placeholder="PIC-SA-12345"
+                      placeholder="e.g. SA-PIC-12345-6789"
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
                     />
                   </div>
-
-                  {/* Consignor */}
-                  <div className="md:col-span-2">
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
-                      Consignor (Person sending livestock)
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                      Property Name *
                     </label>
                     <input
                       type="text"
-                      value={movement.consignor}
-                      onChange={(e) => updateMovement(movement.id, 'consignor', e.target.value)}
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                      placeholder="Your name"
+                      value={movement.sourceProperty}
+                      onChange={(e) => updateMovement(movement.id, 'sourceProperty', e.target.value)}
+                      placeholder="e.g. Clearview Station"
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
                     />
                   </div>
-
-                  {/* Section Divider */}
-                  <div className="md:col-span-2 border-t border-gray-200 pt-6 mt-2">
-                    <h4 className="text-md font-semibold text-gray-900 mb-4">Destination Property (To)</h4>
-                  </div>
-
-                  {/* Destination Property */}
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
-                      Property Name *
+                  <div className="col-span-2">
+                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                      Address *
                     </label>
-                    <div className="relative">
-                      <MapPin className="absolute left-3 top-3 w-5 h-5 text-gray-400" />
-                      <input
-                        type="text"
-                        value={movement.destinationProperty}
-                        onChange={(e) => updateMovement(movement.id, 'destinationProperty', e.target.value)}
-                        className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                        placeholder="e.g., Smith Brothers Feedlot"
-                      />
-                    </div>
+                    <input
+                      type="text"
+                      value={movement.sourceAddress}
+                      onChange={(e) => updateMovement(movement.id, 'sourceAddress', e.target.value)}
+                      placeholder="e.g. 123 Rural Road, Mount Gambier SA 5290"
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                    />
                   </div>
-
-                  {/* Destination PIC */}
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
-                      PIC (Property Identification Code) *
+                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                      Consignor Name *
+                    </label>
+                    <input
+                      type="text"
+                      value={movement.consignorName}
+                      onChange={(e) => updateMovement(movement.id, 'consignorName', e.target.value)}
+                      placeholder="e.g. John Smith"
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Destination Property */}
+              <div className="mb-6 p-4 bg-green-50 rounded-lg">
+                <h4 className="font-semibold text-gray-900 mb-3">Destination Property</h4>
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                      Destination PIC *
                     </label>
                     <input
                       type="text"
                       value={movement.destinationPIC}
                       onChange={(e) => updateMovement(movement.id, 'destinationPIC', e.target.value)}
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                      placeholder="PIC-VIC-67890"
+                      placeholder="e.g. VIC-PIC-98765-4321"
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
                     />
                   </div>
-
-                  {/* Consignee */}
-                  <div className="md:col-span-2">
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
-                      Consignee (Person receiving livestock)
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                      Property Name *
                     </label>
                     <input
                       type="text"
-                      value={movement.consignee}
-                      onChange={(e) => updateMovement(movement.id, 'consignee', e.target.value)}
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                      placeholder="Receiver's name"
+                      value={movement.destinationProperty}
+                      onChange={(e) => updateMovement(movement.id, 'destinationProperty', e.target.value)}
+                      placeholder="e.g. Mountain View Feedlot"
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
                     />
                   </div>
-
-                  {/* Section Divider */}
-                  <div className="md:col-span-2 border-t border-gray-200 pt-6 mt-2">
-                    <h4 className="text-md font-semibold text-gray-900 mb-4">Transport & Identification</h4>
-                  </div>
-
-                  {/* Transporter Name */}
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
-                      Transporter Name
-                    </label>
-                    <div className="relative">
-                      <Truck className="absolute left-3 top-3 w-5 h-5 text-gray-400" />
-                      <input
-                        type="text"
-                        value={movement.transporterName}
-                        onChange={(e) => updateMovement(movement.id, 'transporterName', e.target.value)}
-                        className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                        placeholder="e.g., Outback Livestock Transport"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Vehicle Registration */}
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
-                      Vehicle Registration
+                  <div className="col-span-2">
+                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                      Address *
                     </label>
                     <input
                       type="text"
-                      value={movement.vehicleRegistration}
-                      onChange={(e) => updateMovement(movement.id, 'vehicleRegistration', e.target.value)}
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                      placeholder="e.g., SA-1234-AB"
+                      value={movement.destinationAddress}
+                      onChange={(e) => updateMovement(movement.id, 'destinationAddress', e.target.value)}
+                      placeholder="e.g. 456 Valley Road, Ballarat VIC 3350"
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
                     />
                   </div>
-
-                  {/* NLIS Devices */}
-                  <div className="md:col-span-2">
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
-                      NLIS Device Numbers / Ear Tags
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                      Consignee Name *
                     </label>
-                    <div className="relative">
-                      <Tag className="absolute left-3 top-3 w-5 h-5 text-gray-400" />
-                      <textarea
-                        value={movement.nlisDevices}
-                        onChange={(e) => updateMovement(movement.id, 'nlisDevices', e.target.value)}
-                        rows={2}
-                        className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                        placeholder="e.g., NLIS Tags: 982-000-123-456-001 to 025"
-                      />
-                    </div>
-                    <p className="text-xs text-gray-500 mt-1">
-                      List individual tag numbers or provide range if applicable
-                    </p>
-                  </div>
-
-                  {/* Health Declaration */}
-                  <div className="md:col-span-2">
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
-                      Health Declaration
-                    </label>
-                    <textarea
-                      value={movement.healthDeclaration}
-                      onChange={(e) => updateMovement(movement.id, 'healthDeclaration', e.target.value)}
-                      rows={4}
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                      placeholder="e.g., All animals are healthy and free from visible signs of disease. No recent contact with properties under quarantine. All animals vaccinated as per farm health plan."
+                    <input
+                      type="text"
+                      value={movement.consigneeName}
+                      onChange={(e) => updateMovement(movement.id, 'consigneeName', e.target.value)}
+                      placeholder="e.g. Jane Doe"
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
                     />
-                    <p className="text-xs text-gray-500 mt-1">
-                      Declare the health status of the animals being moved
-                    </p>
                   </div>
                 </div>
               </div>
-            ))}
-          </div>
+
+              {/* Additional Details */}
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    NLIS Devices/Tags *
+                  </label>
+                  <input
+                    type="text"
+                    value={movement.nlisDevices}
+                    onChange={(e) => updateMovement(movement.id, 'nlisDevices', e.target.value)}
+                    placeholder="e.g. 982-000-123-456-001 to 025"
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    Transport Details
+                  </label>
+                  <input
+                    type="text"
+                    value={movement.transportDetails}
+                    onChange={(e) => updateMovement(movement.id, 'transportDetails', e.target.value)}
+                    placeholder="e.g. ABC Livestock Transport"
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    Animal Category
+                  </label>
+                  <input
+                    type="text"
+                    value={movement.animalCategory}
+                    onChange={(e) => updateMovement(movement.id, 'animalCategory', e.target.value)}
+                    placeholder="e.g. Steers, 300-400kg"
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    Movement Reason
+                  </label>
+                  <select
+                    value={movement.movementReason}
+                    onChange={(e) => updateMovement(movement.id, 'movementReason', e.target.value)}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                  >
+                    <option value="">Select reason...</option>
+                    <option value="Sale">Sale</option>
+                    <option value="Agistment">Agistment</option>
+                    <option value="Slaughter">Slaughter</option>
+                    <option value="Show/Exhibition">Show/Exhibition</option>
+                    <option value="Other">Other</option>
+                  </select>
+                </div>
+                <div className="col-span-2">
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    Health Declaration
+                  </label>
+                  <textarea
+                    value={movement.healthDeclaration}
+                    onChange={(e) => updateMovement(movement.id, 'healthDeclaration', e.target.value)}
+                    placeholder="Declare any health issues or treatments..."
+                    rows={3}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+              </div>
+            </div>
+          ))}
         </div>
 
-        {/* NLIS Compliance Note */}
-        <div className="bg-blue-50 border border-blue-200 rounded-lg p-6">
-          <div className="flex items-start gap-3">
-            <FileText className="w-5 h-5 text-blue-600 flex-shrink-0 mt-0.5" />
-            <div className="text-sm text-blue-900">
-              <strong>NLIS Compliance Reminder:</strong> Under the National Livestock Identification 
-              System (NLIS), all livestock movements must be recorded and reported to the NLIS database 
-              within prescribed timeframes (7 days for cattle). Movement records must be retained for 
-              a minimum of 7 years. Ensure all animals are properly tagged with approved NLIS devices 
-              before movement.
-            </div>
-          </div>
+        {/* Add Movement Button */}
+        <button
+          onClick={addMovement}
+          className="mt-6 w-full py-3 border-2 border-dashed border-gray-300 rounded-lg text-gray-600 hover:border-blue-500 hover:text-blue-600 transition-colors flex items-center justify-center gap-2"
+        >
+          <Plus className="w-5 h-5" />
+          Add Another Movement
+        </button>
+
+        {/* Actions */}
+        <div className="mt-8 flex gap-4">
+          <button
+            onClick={() => router.back()}
+            className="px-6 py-3 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            onClick={generatePDF}
+            className="flex-1 px-6 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors flex items-center justify-center gap-2"
+          >
+            <Download className="w-5 h-5" />
+            Export PDF
+          </button>
         </div>
       </div>
     </div>
